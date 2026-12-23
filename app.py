@@ -458,4 +458,941 @@ if page == "Executive Overview":
         "Compare sales, customer traffic and operating efficiency "
         "across the selected locations."
     )
+
+   
+
+elif page == "Sales Trends":
+
+    st.subheader("Performance Over Time")
+
+    # Time aggregation selection
+    frequency = st.radio(
+        "Time Interval",
+        ["Daily", "Weekly", "Monthly"],
+        index=2,
+        horizontal=True
+    )
+
+    frequency_map = {
+        "Daily": "D",
+        "Weekly": "W-SUN",
+        "Monthly": "MS"
+    }
+
+    if filtered_sales.empty:
+        st.info("No records are available for this selection.")
+        st.stop()
+
+    # Aggregate selected measure by store and time
+    trend_data = (
+        filtered_sales
+        .groupby([
+            "store_name",
+            pd.Grouper(
+                key="date",
+                freq=frequency_map[frequency]
+            )
+        ])[measure]
+        .sum(min_count=1)
+        .reset_index()
+        .sort_values("date")
+    )
+
+    # Determine measurement units
+    unit = "Customers" if measure == "customers" else "CAD"
+
+    # Interactive line chart
+    fig = px.line(
+        trend_data,
+        x="date",
+        y=measure,
+        color="store_name",
+        markers=frequency == "Monthly",
+        title=f"{frequency} {selected_measure} by Store",
+        labels={
+            "date": (
+                "Week Ending (Sunday)"
+                if frequency == "Weekly"
+                else "Date"
+            ),
+            measure: f"{selected_measure} ({unit})",
+            "store_name": "Store Location"
+        },
+        color_discrete_sequence=[
+            "#2A9D8F",
+            "#E9C46A",
+            "#E76F51",
+            "#6495ED",
+            "#BB86FC"
+        ]
+    )
+
+    fig.update_layout(
+        height=500,
+        hovermode="x unified",
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="left",
+            x=0
+        ),
+        margin=dict(t=130)
+    )
+
+    fig.update_traces(
+        line=dict(width=2.5)
+    )
+
+    if measure != "customers":
+        fig.update_yaxes(tickprefix="$", tickformat=",.0f")
+    else:
+        fig.update_yaxes(tickformat=",.0f")
+
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
+
+    st.caption(
+        f"Each line represents a store. Higher points indicate "
+        f"greater {selected_measure.lower()} during that period."
+    )
+
+    if filtered_sales[measure].isna().any():
+        st.caption(
+            "Totals exclude missing observations and may "
+            "understate performance in affected periods."
+        )
+
+    if frequency == "Weekly":
+        st.caption(
+            "Weeks run from Monday to Sunday. Boundary weeks "
+            "may contain fewer than seven selected days."
+        )
+
+    st.divider()
+
+    # Detailed performance table
+    st.subheader("Performance Data")
+
+    trend_table = trend_data.pivot(
+        index="date",
+        columns="store_name",
+        values=measure
+    )
+
+    trend_table["All Selected Stores"] = (
+        trend_table.sum(axis=1, min_count=1)
+    )
+
+    if frequency == "Monthly":
+        trend_table.index = trend_table.index.strftime("%b %Y")
+    else:
+        trend_table.index = trend_table.index.strftime("%d %b %Y")
+
+    trend_table.index.name = (
+        "Week Ending" if frequency == "Weekly" else "Period"
+    )
+
+    trend_table.columns.name = None
+
+    number_format = (
+        "{:,.0f}" if measure == "customers" else "${:,.2f}"
+    )
+
+    st.dataframe(
+        trend_table.style.format(
+            number_format,
+            na_rep="N/A"
+        ),
+        use_container_width=True
+    )
+
+    # Allow the analyst to download the results
+    st.download_button(
+        label="Download Performance Data",
+        data=trend_table.to_csv().encode("utf-8"),
+        file_name=f"{frequency}_{measure}.csv",
+        mime="text/csv"
+    )
+
     
+# PAGE 3 - BUSINESS PATTERNS
+
+
+elif page == "Business Patterns":
+
+    st.subheader("Seasonal and Calendar Patterns")
+
+    st.caption(
+        "Explore average daily performance across different "
+        "business periods using open store-days only."
+    )
+
+    pattern_options = {
+        "Day of Week": "day_name",
+        "Month": "month_name",
+        "Holiday": "holiday",
+        "Festival": "event",
+        "Brock Session": "brock_session"
+    }
+
+    selected_pattern = st.radio(
+        "Compare Performance By",
+        options=list(pattern_options.keys()),
+        horizontal=True
+    )
+
+    pattern = pattern_options[selected_pattern]
+
+    # Exclude missing measurements
+    pattern_data = filtered_open.dropna(
+        subset=[measure]
+    ).copy()
+
+    if pattern_data.empty:
+        st.info("No open-day data available for this selection.")
+        st.stop()
+
+    # Improve academic calendar labels
+    pattern_data["brock_session"] = (
+        pattern_data["brock_session"]
+        .str.replace("_", " ")
+        .str.title()
+    )
+
+    # Calculate average performance and sample size
+    pattern_summary = (
+        pattern_data.groupby(pattern)[measure]
+        .agg(["mean", "count"])
+        .reset_index()
+    )
+
+    pattern_summary.columns = [
+        "Category",
+        "Average",
+        "Open Store-Days"
+    ]
+
+    # Correct chronological order
+    weekday_order = [
+        "Monday", "Tuesday", "Wednesday",
+        "Thursday", "Friday", "Saturday", "Sunday"
+    ]
+
+    month_order = [
+        "January", "February", "March", "April",
+        "May", "June", "July", "August",
+        "September", "October", "November", "December"
+    ]
+
+    if selected_pattern == "Day of Week":
+        category_order = weekday_order
+
+    elif selected_pattern == "Month":
+        category_order = month_order
+
+    else:
+        category_order = (
+            pattern_summary
+            .sort_values("Average", ascending=False)
+            ["Category"].tolist()
+        )
+
+    pattern_summary["Category"] = pd.Categorical(
+        pattern_summary["Category"],
+        categories=category_order,
+        ordered=True
+    )
+
+    pattern_summary = pattern_summary.sort_values("Category")
+
+    # Identify strongest and weakest categories
+    highest = pattern_summary.loc[
+        pattern_summary["Average"].idxmax()
+    ]
+
+    lowest = pattern_summary.loc[
+        pattern_summary["Average"].idxmin()
+    ]
+
+    overall_average = pattern_data[measure].mean()
+
+    prefix = "" if measure == "customers" else "$"
+    unit = "Customers" if measure == "customers" else "CAD"
+
+    # Summary cards
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.metric(
+            "Average per Open Store-Day",
+            format_metric(overall_average, prefix, 2),
+            border=True
+        )
+
+    with col2:
+        st.metric(
+            f"Highest — {highest['Category']}",
+            format_metric(highest["Average"], prefix, 2),
+            border=True
+        )
+
+    with col3:
+        st.metric(
+            f"Lowest — {lowest['Category']}",
+            format_metric(lowest["Average"], prefix, 2),
+            border=True
+        )
+
+    st.divider()
+
+    # Interactive bar chart
+    fig = px.bar(
+        pattern_summary,
+        x="Category",
+        y="Average",
+        title=f"Average {selected_measure} by {selected_pattern}",
+        labels={
+            "Category": selected_pattern,
+            "Average": f"Average {selected_measure} per Open Store-Day ({unit})"
+        },
+        hover_data=["Open Store-Days"],
+        color_discrete_sequence=["#2A9D8F"],
+        text_auto=",.1f"
+    )
+
+    # Overall average reference line
+    fig.add_hline(
+        y=overall_average,
+        line_dash="dash",
+        line_color="#E9C46A",
+        annotation_text="Overall Average",
+        annotation_position="top right"
+    )
+
+    fig.update_layout(
+        height=500,
+        showlegend=False,
+        margin=dict(t=70, b=100)
+    )
+
+    fig.update_yaxes(
+        tickprefix=prefix,
+        tickformat=",.0f"
+    )
+
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
+
+    st.caption(
+        "Higher bars indicate stronger average performance "
+        "per open store-day. The dashed line represents "
+        "the overall average."
+    )
+
+    st.divider()
+
+    # Automatically generated business insight
+    st.subheader("Key Finding")
+
+    if overall_average > 0:
+
+        difference = (
+            (highest["Average"] - overall_average)
+            / overall_average
+        ) * 100
+
+        st.info(
+            f"{highest['Category']} recorded the highest "
+            f"average {selected_measure.lower()} at "
+            f"{prefix}{highest['Average']:,.2f} per open "
+            f"store-day, {difference:.1f}% above the "
+            f"overall average."
+        )
+
+    # Detailed breakdown
+    st.subheader("Pattern Breakdown")
+
+    display_table = pattern_summary.rename(
+        columns={
+            "Category": selected_pattern,
+            "Average": f"Average {selected_measure}"
+        }
+    )
+
+    st.dataframe(
+        display_table.style.format({
+            f"Average {selected_measure}": prefix + "{:,.2f}",
+            "Open Store-Days": "{:,.0f}"
+        }),
+        hide_index=True,
+        use_container_width=True
+    )
+
+    st.caption(
+        "Categories with fewer open store-days may be less "
+        "representative. Differences may also reflect the "
+        "mix of stores operating during each period."
+    )
+
+# PAGE 4 - WEATHER ANALYSIS
+
+
+elif page == "Weather Analysis":
+
+    st.subheader("Weather and Business Performance")
+
+    weather_data = filtered_open.dropna(
+        subset=[measure, "temp_high_c"]
+    ).copy()
+
+    if weather_data.empty:
+        st.info("No weather data available for this selection.")
+        st.stop()
+
+    # Interactive temperature filter
+    temperature_range = st.slider(
+        "Daily High Temperature (°C)",
+        min_value=-40,
+        max_value=50,
+        value=(-40, 50),
+        step=1
+    )
+
+    weather_data = weather_data[
+        weather_data["temp_high_c"].between(
+            temperature_range[0],
+            temperature_range[1]
+        )
+    ].copy()
+
+    if weather_data.empty:
+        st.warning("No observations within this temperature range.")
+        st.stop()
+
+    prefix = "" if measure == "customers" else "$"
+    unit = "Customers" if measure == "customers" else "CAD"
+
+    # Classify weather conditions
+    weather_data["Condition"] = np.select(
+        [
+            weather_data["weather"] == "rain",
+            weather_data["precip_mm"] == 0
+        ],
+        ["Rainy", "Dry"],
+        default="Other"
+    )
+
+    rainy = weather_data[
+        weather_data["Condition"] == "Rainy"
+    ]
+
+    dry = weather_data[
+        weather_data["Condition"] == "Dry"
+    ]
+
+    # Weather summary cards
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.metric(
+            "Average High Temperature",
+            f"{weather_data['temp_high_c'].mean():.1f} °C",
+            border=True
+        )
+
+    with col2:
+        st.metric(
+            f"Rainy Days — Avg. {selected_measure}",
+            format_metric(rainy[measure].mean(), prefix, 2),
+            border=True
+        )
+
+    with col3:
+        st.metric(
+            f"Dry Days — Avg. {selected_measure}",
+            format_metric(dry[measure].mean(), prefix, 2),
+            border=True
+        )
+
+    st.divider()
+
+    # Temperature scatter plot
+    st.subheader("Temperature Sensitivity")
+
+    fig = px.scatter(
+        weather_data,
+        x="temp_high_c",
+        y=measure,
+        color="store_name",
+        opacity=0.5,
+        hover_data=["date"],
+        title=f"Temperature vs. {selected_measure}",
+        labels={
+            "temp_high_c": "Daily High Temperature (°C)",
+            measure: f"{selected_measure} ({unit})",
+            "store_name": "Store Location",
+            "date": "Date"
+        },
+        color_discrete_sequence=[
+            "#2A9D8F",
+            "#E9C46A",
+            "#E76F51",
+            "#6495ED",
+            "#BB86FC"
+        ]
+    )
+
+    fig.update_layout(
+        height=500,
+        legend=dict(
+            orientation="h",
+            y=-0.2
+        )
+    )
+
+    fig.update_yaxes(
+        tickprefix=prefix,
+        tickformat=",.0f"
+    )
+
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
+
+    st.caption(
+        "Each point represents one open store-day. "
+        "An upward pattern indicates that higher temperatures "
+        "are associated with higher performance."
+    )
+
+    st.divider()
+
+    # Rainy versus dry comparison
+    st.subheader("Rainy vs. Dry Days")
+
+    comparison_data = weather_data[
+        weather_data["Condition"].isin(["Rainy", "Dry"])
+    ]
+
+    if not comparison_data.empty:
+
+        rain_summary = (
+            comparison_data
+            .groupby(["store_name", "Condition"])[measure]
+            .agg(["mean", "count"])
+            .reset_index()
+        )
+
+        rain_summary.columns = [
+            "Store",
+            "Condition",
+            "Average",
+            "Open Store-Days"
+        ]
+
+        fig = px.bar(
+            rain_summary,
+            x="Store",
+            y="Average",
+            color="Condition",
+            barmode="group",
+            text_auto=",.1f",
+            hover_data=["Open Store-Days"],
+            title=f"Average {selected_measure} by Weather Condition",
+            labels={
+                "Store": "Store Location",
+                "Average": f"Average Daily {selected_measure} ({unit})"
+            },
+            color_discrete_map={
+                "Rainy": "#6495ED",
+                "Dry": "#E9C46A"
+            }
+        )
+
+        fig.update_layout(height=450)
+
+        fig.update_yaxes(
+            tickprefix=prefix,
+            tickformat=",.0f"
+        )
+
+        st.plotly_chart(
+            fig,
+            use_container_width=True
+        )
+
+        st.caption(
+            "Compare average open-day performance during rain "
+            "with days without precipitation. Snowy days are "
+            "excluded from this comparison."
+        )
+
+    else:
+        st.info("No rainy or dry days available.")
+
+    st.divider()
+
+    # Calculate temperature correlations
+    st.subheader("Temperature Correlation by Store")
+
+    correlation_rows = []
+
+    for store in selected_stores:
+
+        store_weather = weather_data[
+            weather_data["store_name"] == store
+        ]
+
+        if (
+            len(store_weather) >= 2
+            and store_weather["temp_high_c"].nunique() > 1
+            and store_weather[measure].nunique() > 1
+        ):
+            correlation = store_weather["temp_high_c"].corr(
+                store_weather[measure]
+            )
+        else:
+            correlation = np.nan
+
+        if pd.isna(correlation):
+            relationship = "Insufficient variation or data"
+        elif correlation >= 0.7:
+            relationship = "Strong positive"
+        elif correlation >= 0.3:
+            relationship = "Moderate positive"
+        elif correlation <= -0.7:
+            relationship = "Strong negative"
+        elif correlation <= -0.3:
+            relationship = "Moderate negative"
+        else:
+            relationship = "Weak linear relationship"
+
+        correlation_rows.append({
+            "Store": store,
+            "Correlation": correlation,
+            "Relationship": relationship,
+            "Open Store-Days": len(store_weather)
+        })
+
+    correlation_table = pd.DataFrame(correlation_rows)
+
+    st.dataframe(
+        correlation_table.style.format(
+            {"Correlation": "{:.3f}"},
+            na_rep="N/A"
+        ),
+        hide_index=True,
+        use_container_width=True
+    )
+
+    st.caption(
+        "Correlation ranges from -1 to +1. Positive values "
+        "indicate that performance tends to increase with "
+        "temperature. Correlation does not establish causation."
+    )
+    # ----------------------------------------
+# PAGE 5 - OPERATIONAL EFFICIENCY
+# ----------------------------------------
+
+elif page == "Operational Efficiency":
+
+    st.subheader("Customer Value and Staff Productivity")
+
+    efficiency_data = filtered_open.dropna(
+        subset=["total_sales", "customers", "staff_hours"]
+    ).copy()
+
+    if efficiency_data.empty:
+        st.info("No efficiency data available for this selection.")
+        st.stop()
+
+    # Calculate overall efficiency
+    metrics = calculate_kpis(efficiency_data)
+
+    total_hours = efficiency_data["staff_hours"].sum()
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.metric(
+            "Sales per Customer",
+            format_metric(metrics[2], "$", 2),
+            border=True
+        )
+
+    with col2:
+        st.metric(
+            "Customers per Staff Hour",
+            format_metric(metrics[3], "", 2),
+            border=True
+        )
+
+    with col3:
+        st.metric(
+            "Staff Hours Recorded",
+            f"{total_hours:,.1f}",
+            border=True
+        )
+
+    st.caption(
+        "Efficiency calculations use open days with complete "
+        "sales, customer and staffing records."
+    )
+
+    st.divider()
+
+    # Monthly efficiency trends
+    st.subheader("Efficiency Over Time")
+
+    efficiency_measure = st.radio(
+        "Select Efficiency Metric",
+        ["Sales per Customer", "Customers per Staff Hour"],
+        horizontal=True
+    )
+
+    monthly_efficiency = (
+        efficiency_data.groupby([
+            "store_name",
+            pd.Grouper(key="date", freq="MS")
+        ])[["total_sales", "customers", "staff_hours"]]
+        .sum()
+        .reset_index()
+        .sort_values("date")
+    )
+
+    monthly_efficiency["Sales per Customer"] = (
+        monthly_efficiency["total_sales"]
+        / monthly_efficiency["customers"].replace(0, np.nan)
+    )
+
+    monthly_efficiency["Customers per Staff Hour"] = (
+        monthly_efficiency["customers"]
+        / monthly_efficiency["staff_hours"].replace(0, np.nan)
+    )
+
+    if efficiency_measure == "Sales per Customer":
+        axis_label = "Sales per Customer (CAD)"
+        prefix = "$"
+    else:
+        axis_label = "Customers per Staff Hour"
+        prefix = ""
+
+    fig = px.line(
+        monthly_efficiency,
+        x="date",
+        y=efficiency_measure,
+        color="store_name",
+        markers=True,
+        title=f"Monthly {efficiency_measure} by Store",
+        labels={
+            "date": "Month",
+            "store_name": "Store Location",
+            efficiency_measure: axis_label
+        },
+        color_discrete_sequence=[
+            "#2A9D8F",
+            "#E9C46A",
+            "#E76F51",
+            "#6495ED",
+            "#BB86FC"
+        ]
+    )
+
+    fig.update_layout(
+        height=450,
+        hovermode="x unified",
+        legend=dict(
+            orientation="h",
+            y=-0.25
+        )
+    )
+
+    fig.update_yaxes(
+        tickprefix=prefix,
+        tickformat=",.2f"
+    )
+
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
+
+    st.caption(
+        "Higher values indicate greater revenue per customer "
+        "or more customers served per paid staff hour, "
+        "depending on the selected metric."
+    )
+
+    st.divider()
+
+    # Promotion analysis
+    st.subheader("Promotion Effectiveness")
+
+    st.caption(
+        "Compare promotion days with ordinary days at the "
+        "same store and on the same weekday."
+    )
+
+    promo_data = filtered_open.dropna(
+        subset=[measure]
+    ).copy()
+
+    promo_data["Day Type"] = promo_data["promo"].map({
+        0: "Regular Day",
+        1: "Promotion Day"
+    })
+
+    # Select one store for a fairer comparison
+    promo_store = st.selectbox(
+        "Store for Promotion Analysis",
+        selected_stores
+    )
+
+    promo_data = promo_data[
+        promo_data["store_name"] == promo_store
+    ].copy()
+
+    weekday_order = [
+        "Monday", "Tuesday", "Wednesday",
+        "Thursday", "Friday", "Saturday", "Sunday"
+    ]
+
+    promo_summary = (
+        promo_data.groupby(["day_name", "Day Type"])[measure]
+        .agg(["mean", "count"])
+        .reset_index()
+    )
+
+    promo_summary.columns = [
+        "Weekday",
+        "Day Type",
+        "Average",
+        "Open Store-Days"
+    ]
+
+    # Keep weekdays with both types of observations
+    valid_days = (
+        promo_summary.groupby("Weekday")["Day Type"]
+        .nunique()
+    )
+
+    valid_days = valid_days[valid_days == 2].index
+
+    promo_summary = promo_summary[
+        promo_summary["Weekday"].isin(valid_days)
+    ].copy()
+
+    if promo_summary.empty:
+
+        st.info(
+            "No matching promotion and regular days are "
+            "available. Try selecting a longer date range "
+            "or another store."
+        )
+
+    else:
+
+        prefix = "" if measure == "customers" else "$"
+        unit = "Customers" if measure == "customers" else "CAD"
+
+        # Promotion comparison chart
+        fig = px.bar(
+            promo_summary,
+            x="Weekday",
+            y="Average",
+            color="Day Type",
+            barmode="group",
+            text_auto=",.1f",
+            hover_data=["Open Store-Days"],
+            category_orders={
+                "Weekday": weekday_order
+            },
+            color_discrete_map={
+                "Regular Day": "#2A9D8F",
+                "Promotion Day": "#E9C46A"
+            },
+            title=f"Average {selected_measure} by Promotion Status",
+            labels={
+                "Average": f"Average Daily {selected_measure} ({unit})",
+                "Weekday": "Day of Week"
+            }
+        )
+
+        fig.update_layout(height=450)
+
+        fig.update_yaxes(
+            tickprefix=prefix,
+            tickformat=",.0f"
+        )
+
+        st.plotly_chart(
+            fig,
+            use_container_width=True
+        )
+
+        st.caption(
+            "Compare the two bars within each weekday to "
+            "see whether promotion days recorded higher "
+            "or lower average performance."
+        )
+
+        st.divider()
+
+        # Calculate percentage differences
+        st.subheader("Promotion Performance Breakdown")
+
+        comparison = promo_summary.pivot(
+            index="Weekday",
+            columns="Day Type",
+            values="Average"
+        )
+
+        comparison["Difference (%)"] = (
+            (
+                comparison["Promotion Day"]
+                - comparison["Regular Day"]
+            )
+            / comparison["Regular Day"].replace(0, np.nan)
+        ) * 100
+
+        # Include observation counts
+        counts = promo_summary.pivot(
+            index="Weekday",
+            columns="Day Type",
+            values="Open Store-Days"
+        )
+
+        comparison["Regular Days"] = counts["Regular Day"]
+        comparison["Promotion Days"] = counts["Promotion Day"]
+
+        comparison = comparison.reindex(
+            [day for day in weekday_order
+             if day in comparison.index]
+        )
+
+        comparison.columns.name = None
+
+        st.dataframe(
+            comparison.style.format({
+                "Regular Day": prefix + "{:,.2f}",
+                "Promotion Day": prefix + "{:,.2f}",
+                "Difference (%)": "{:+.2f}%",
+                "Regular Days": "{:,.0f}",
+                "Promotion Days": "{:,.0f}"
+            }, na_rep="N/A"),
+            use_container_width=True
+        )
+
+        st.caption(
+            "Positive percentages indicate higher average "
+            "performance on promotion days. Small sample sizes, "
+            "weather and seasonal differences may influence "
+            "results. These comparisons do not establish "
+            "causation or profitability."
+        )
