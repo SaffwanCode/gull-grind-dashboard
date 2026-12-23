@@ -250,7 +250,3 @@ to assist with Python code generation, Streamlit dashboard
 development, data cleaning, visualization, regression
 modelling, forecast validation, debugging and documentation.
 
-AI-generated code and forecasting files were incorporated
-into the project. The dashboard was tested using the
-provided course datasets, and its outputs were compared
-with independently calculated results.
