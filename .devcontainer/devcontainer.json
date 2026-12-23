@@ -1,0 +1,9 @@
+{
+    "name": "Gull and Grind Dashboard",
+    "image": "mcr.microsoft.com/devcontainers/python:1-3.12-bookworm",
+    "postCreateCommand": "python -m venv .venv",
+    "remoteEnv": {
+        "PATH": "${containerWorkspaceFolder}/.venv/bin:${containerEnv:PATH}",
+        "VIRTUAL_ENV": "${containerWorkspaceFolder}/.venv"
+    }
+}
