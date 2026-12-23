@@ -3,6 +3,8 @@ import pandas as pd
 import numpy as np
 import plotly.express as px
 import statsmodels.api as sm
+from forecast import forecast, load
+
 
 # Dashboard configuration
 st.set_page_config(
@@ -1096,9 +1098,9 @@ elif page == "Weather Analysis":
         "indicate that performance tends to increase with "
         "temperature. Correlation does not establish causation."
     )
-    # ----------------------------------------
+    
 # PAGE 5 - OPERATIONAL EFFICIENCY
-# ----------------------------------------
+
 
 elif page == "Operational Efficiency":
 
@@ -1396,3 +1398,537 @@ elif page == "Operational Efficiency":
             "results. These comparisons do not establish "
             "causation or profitability."
         )
+
+       
+# PAGE 6 - 2026 SALES FORECAST
+
+
+elif page == "2026 Forecast":
+
+    st.subheader("2026 Sales Forecast")
+
+    st.caption(
+        "Compare 2025 actual sales with projected 2026 "
+        "sales using store-specific regression models. "
+        "Historical date and measure filters do not apply here."
+    )
+
+    # Weather scenario
+    st.subheader("Weather Scenario Planner")
+
+    summer_change = st.slider(
+        "Summer Temperature Change (°C)",
+        min_value=-5,
+        max_value=5,
+        value=0,
+        step=1,
+        help="Adjust expected temperatures for June, July and August."
+    )
+
+    st.caption(
+        "The default forecast uses historical average daily "
+        "high temperatures from 2022–2025. Move the slider "
+        "to simulate a warmer or cooler summer."
+    )
+
+    # Cache forecast calculations
+    @st.cache_data
+    def generate_forecast(change):
+
+        history = load("daily_sales")
+        future = load("calendar_2026")
+
+        return forecast(history, future, change)
+
+    baseline, model_fit = generate_forecast(0)
+    scenario, _ = generate_forecast(summer_change)
+
+    # Apply selected store filter
+    selected_ids = filtered_stores["store_id"]
+
+    baseline_selected = baseline[
+        baseline["store_id"].isin(selected_ids)
+    ].copy()
+
+    scenario_selected = scenario[
+        scenario["store_id"].isin(selected_ids)
+    ].copy()
+
+    actual_2025 = sales[
+        (sales["year"] == 2025) &
+        (sales["store_id"].isin(selected_ids))
+    ].copy()
+
+    # Calculate forecast metrics
+    actual_total = actual_2025["total_sales"].sum()
+
+    baseline_total = baseline_selected[
+        "forecast_total_sales"
+    ].sum()
+
+    scenario_total = scenario_selected[
+        "forecast_total_sales"
+    ].sum()
+
+    weather_impact = scenario_total - baseline_total
+
+    # Forecast KPI cards
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.metric(
+            "2025 Actual Sales",
+            format_metric(actual_total, "$"),
+            border=True
+        )
+
+    with col2:
+        st.metric(
+            "2026 Forecast Sales",
+            format_metric(scenario_total, "$"),
+            delta=percentage_change(
+                scenario_total, actual_total
+            ),
+            border=True
+        )
+
+    with col3:
+        st.metric(
+            "Weather Impact on Sales",
+            format_metric(weather_impact, "$"),
+            delta=percentage_change(
+                scenario_total, baseline_total
+            ),
+            border=True
+        )
+
+    st.divider()
+
+    # Forecast comparison
+    st.subheader("Historical vs. Forecast Performance")
+
+    forecast_interval = st.radio(
+        "Time Interval",
+        ["Monthly", "Weekly"],
+        horizontal=True,
+        key="forecast_interval"
+    )
+
+    def aggregate_forecast(data, column):
+
+        dates = data["date"]
+
+        if forecast_interval == "Monthly":
+
+            periods = dates.dt.month
+
+        else:
+
+            # Monday-to-Sunday calendar weeks
+            first_day = pd.Timestamp(
+                year=dates.dt.year.iloc[0],
+                month=1,
+                day=1
+            )
+
+            periods = (
+                (dates.dt.day_of_year - 1 + first_day.weekday())
+                // 7 + 1
+            )
+
+        return data.groupby(periods)[column].sum(min_count=1)
+
+    # Combine historical and forecast totals
+    forecast_table = pd.DataFrame({
+        "2025 Actual": aggregate_forecast(
+            actual_2025,
+            "total_sales"
+        ),
+        "2026 Forecast": aggregate_forecast(
+            scenario_selected,
+            "forecast_total_sales"
+        )
+    })
+
+    if forecast_interval == "Monthly":
+
+        forecast_table.index = [
+            "Jan", "Feb", "Mar", "Apr",
+            "May", "Jun", "Jul", "Aug",
+            "Sep", "Oct", "Nov", "Dec"
+        ]
+
+        period_label = "Month"
+
+    else:
+
+        period_label = "Week"
+
+    forecast_table.index.name = period_label
+
+    # Interactive comparison chart
+    fig = px.line(
+        forecast_table.reset_index(),
+        x=period_label,
+        y=["2025 Actual", "2026 Forecast"],
+        markers=True,
+        title="2025 Actual Sales vs. 2026 Forecast",
+        labels={
+            "value": "Total Sales (CAD)",
+            "variable": "Sales Period"
+        },
+        color_discrete_sequence=[
+            "#2A9D8F",
+            "#E9C46A"
+        ]
+    )
+
+    fig.update_layout(
+        height=500,
+        hovermode="x unified",
+        legend=dict(
+            orientation="h",
+            y=-0.2
+        )
+    )
+
+    fig.update_traces(
+        line=dict(width=3)
+    )
+
+    fig.update_yaxes(
+        tickprefix="$",
+        tickformat=",.0f"
+    )
+
+    st.plotly_chart(
+        fig,
+        use_container_width=True
+    )
+
+    st.caption(
+        "The teal line represents recorded 2025 sales. "
+        "The gold line represents expected 2026 sales "
+        "under the selected weather scenario."
+    )
+
+    if forecast_interval == "Weekly":
+        st.caption(
+            "Weeks run Monday through Sunday. The first "
+            "and last weeks may contain fewer than seven days."
+        )
+
+    if actual_2025["total_sales"].isna().any():
+        st.caption(
+            "Historical totals exclude missing sales records "
+            "and may be slightly understated."
+        )
+
+    # Detailed comparison table
+    st.subheader("Forecast Breakdown")
+
+    forecast_table["Difference (CAD)"] = (
+        forecast_table["2026 Forecast"]
+        - forecast_table["2025 Actual"]
+    )
+
+    forecast_table["Growth (%)"] = (
+        forecast_table["Difference (CAD)"]
+        / forecast_table["2025 Actual"].replace(0, np.nan)
+    ) * 100
+
+    st.dataframe(
+        forecast_table.style.format({
+            "2025 Actual": "${:,.2f}",
+            "2026 Forecast": "${:,.2f}",
+            "Difference (CAD)": "${:,.2f}",
+            "Growth (%)": "{:+.2f}%"
+        }, na_rep="N/A"),
+        use_container_width=True
+    )
+
+    st.divider()
+
+    # Store-specific forecast results
+    st.subheader("Forecast by Store")
+
+    forecast_rows = []
+
+    for store_id in selected_ids:
+
+        store_name = stores.loc[
+            stores["store_id"] == store_id,
+            "store_name"
+        ].iloc[0]
+
+        historical_value = actual_2025.loc[
+            actual_2025["store_id"] == store_id,
+            "total_sales"
+        ].sum()
+
+        forecast_value = scenario_selected.loc[
+            scenario_selected["store_id"] == store_id,
+            "forecast_total_sales"
+        ].sum()
+
+        forecast_rows.append({
+            "Store": store_name,
+            "2025 Actual": historical_value,
+            "2026 Forecast": forecast_value,
+            "Projected Growth": percentage_change(
+                forecast_value,
+                historical_value
+            ),
+            "Historical R²": model_fit[store_id]
+        })
+
+    store_forecast = pd.DataFrame(forecast_rows)
+
+    st.dataframe(
+        store_forecast.style.format({
+            "2025 Actual": "${:,.2f}",
+            "2026 Forecast": "${:,.2f}",
+            "Historical R²": "{:.1%}"
+        }),
+        hide_index=True,
+        use_container_width=True
+    )
+
+    st.caption(
+        "Select an individual store in the sidebar to "
+        "explore its weekly or monthly forecast."
+    )
+
+    st.divider()
+
+    # Model explanation
+    st.subheader("Understanding the Forecast")
+
+    st.markdown("""
+    **Forecasting Method**
+
+    Each location has its own Ridge regression model,
+    allowing different seasonal and customer behaviour
+    across the five stores.
+
+    The models consider weekday patterns, seasonality,
+    holidays, regional festivals, promotions, temperature
+    and precipitation. The Brock location also accounts
+    for academic sessions.
+
+    **Model Fit**
+
+    Historical R² measures how much variation in previous
+    daily sales the model explains. An R² of 90% means
+    the model explains approximately 90% of historical
+    sales variation. Future accuracy may differ.
+
+    **Weather Assumptions**
+
+    Typical temperatures are estimated from historical
+    daily averages. The weather slider changes projected
+    summer temperatures while keeping other assumptions
+    unchanged.
+
+    **Price Increase**
+
+    The forecast uses the 2025 sales level as its baseline
+    and applies the scheduled 3% price increase once from
+    April 1, 2026. This assumes customer demand remains
+    unchanged in response to the price increase.
+
+    **Store Closures**
+
+    All scheduled closures receive zero forecast sales,
+    including Port Dalhousie's winter closure.
+    """)
+
+    st.divider()
+
+    # Download default forecast
+    st.download_button(
+        label="Download 2026 Forecast — All Stores",
+        data=baseline.to_csv(
+            index=False,
+            float_format="%.2f"
+        ).encode("utf-8"),
+        file_name="forecast_2026.csv",
+        mime="text/csv"
+    )
+
+    st.caption(
+        "The download contains all 1,825 daily forecasts "
+        "using typical weather, regardless of the scenario "
+        "or store selection."
+    )
+
+    
+# PAGE 7 - ABOUT THE DATA
+
+elif page == "About the Data":
+
+    st.subheader("Dataset Overview")
+
+    st.write(
+        "This dashboard uses simulated daily sales data "
+        "for five Gull & Grind Café & Creamery locations "
+        "across the Niagara region."
+    )
+
+    st.caption(
+        "This page describes the complete dataset, "
+        "regardless of the historical filters selected."
+    )
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    with col1:
+        st.metric(
+            "Historical Records",
+            f"{len(sales):,}",
+            border=True
+        )
+
+    with col2:
+        st.metric(
+            "Open Store-Days",
+            f"{len(open_sales):,}",
+            border=True
+        )
+
+    with col3:
+        st.metric(
+            "Closed Store-Days",
+            f"{closed_days:,}",
+            border=True
+        )
+
+    with col4:
+        st.metric(
+            "2026 Calendar Records",
+            f"{len(calendar):,}",
+            border=True
+        )
+
+    st.divider()
+
+    st.subheader("Data Sources")
+
+    st.markdown("""
+    **Historical Sales (2022–2025)**
+
+    Daily sales, customer traffic, staff hours,
+    weather conditions, promotions and calendar events.
+
+    **Store Information**
+
+    Store locations, opening dates, seating capacity
+    and geographical coordinates.
+
+    **2026 Business Calendar**
+
+    Planned opening schedules, holidays, promotions,
+    festivals and Brock University academic sessions.
+    """)
+
+    st.divider()
+
+    st.subheader("Missing Values and Data Cleaning")
+
+    quality_table = pd.DataFrame({
+        "Variable": [
+            "Daily High Temperature",
+            "Customers",
+            "Coffee Sales",
+            "Ice Cream Sales",
+            "Food Sales",
+            "Total Sales"
+        ],
+        "Missing Values": [
+            missing_temp,
+            missing_customers,
+            sales["coffee_sales"].isna().sum(),
+            sales["ice_cream_sales"].isna().sum(),
+            sales["food_sales"].isna().sum(),
+            missing_sales
+        ],
+        "Treatment": [
+            "Regional temperature interpolation",
+            "Excluded where required",
+            "Excluded where required",
+            "Excluded where required",
+            "Excluded where required",
+            "Excluded where required"
+        ]
+    })
+
+    st.dataframe(
+        quality_table,
+        hide_index=True,
+        use_container_width=True
+    )
+
+    st.markdown("""
+    **Missing Temperatures**
+
+    Missing temperatures were estimated using the
+    regional daily temperature series and linear
+    interpolation between available dates.
+
+    **Missing Sales and Customer Records**
+
+    Missing observations were excluded from calculations
+    requiring those values. They were never replaced
+    with zero. Historical totals may therefore be
+    slightly understated.
+
+    **Closed Days**
+
+    Closed store-days retain zero sales in historical
+    totals. They are excluded from average open-day
+    calculations to prevent misleading comparisons.
+
+    **Holidays and Festivals**
+
+    Blank holiday and event fields represent ordinary
+    business days and were labelled accordingly.
+    """)
+
+    st.divider()
+
+    st.subheader("Business Considerations")
+
+    st.markdown("""
+    - **Port Dalhousie:** Operates seasonally from
+      April through October.
+
+    - **Niagara Falls:** Opened on May 17, 2024,
+      resulting in a shorter sales history.
+
+    - **Brock University:** Customer demand varies
+      substantially across academic sessions.
+
+    - **Price Changes:** A 3% menu price increase
+      is applied once beginning April 1, 2026.
+
+    - **Currency:** All monetary values are
+      presented in Canadian dollars.
+    """)
+
+    st.divider()
+
+    st.subheader("Limitations")
+
+    st.info(
+        "Historical relationships may change over time. "
+        "Weather, customer behaviour and promotional "
+        "responses may differ from historical patterns. "
+        "Forecasts should be interpreted as planning "
+        "estimates rather than guaranteed outcomes."
+    )
+
+    st.caption(
+        "Developed by Saffwan Chowdhury | "
+        "ECON 2P36 | Brock University"
+    )
+    
